@@ -2,7 +2,7 @@
 
 youtube removed clips so i added it back
 
-ReClip is a Chrome and Firefox extension that restores the Clip button on YouTube watch pages while YouTube's native clip creation flow still exists.
+ReClip is a Chrome and Firefox extension that restores the Clip button and clip editor on YouTube watch pages. YouTube deleted its own clip editor, so ReClip ships its own and creates clips through the Innertube endpoint for as long as that still works.
 
 ## Install on Chrome
 

@@ -9,20 +9,18 @@
   const FALLBACK_BUTTON_ID = "reclip-native-action";
   const MIN_CLIP_LENGTH_MS = 5000;
   const MAX_CLIP_LENGTH_MS = 60000;
-  const DEFAULT_CLIP_LENGTH_MS = 15000;
   const BUTTON_TRACKING_PARAMS = "RECLIP_NATIVE_CLIP";
   const LOOP_CLEANUP_WINDOW_MS = 2500;
   const LOOP_CLEANUP_DELAYS_MS = [0, 100, 300, 750, 1500, 2500];
+  const ACCOUNT_MENU_PATH = "/youtubei/v1/account/account_menu";
 
-  let nativePanel = null;
-  let nativeClipElement = null;
-  let nativePanelVideoId = "";
   let ensureRunId = 0;
   let postingChannelIdPromise = null;
+  let accountPromise = null;
   let nativeFlowEnabled = false;
   let clipLoopCleanupArmed = false;
   let clipLoopCleanupUntil = 0;
-  let nativeClipSessionStarted = false;
+  let clipSessionStarted = false;
 
   window.addEventListener("message", (event) => {
     if (event.source !== window || !event.data || event.data.source !== "reclip-content") {
@@ -64,11 +62,11 @@
   });
 
   window.addEventListener("yt-navigate-start", () => {
-    resetClipPanelForNavigation("passive");
+    resetClipPanelForNavigation();
   });
 
   window.addEventListener("yt-navigate-finish", () => {
-    resetClipPanelForNavigation("passive");
+    resetClipPanelForNavigation();
     if (nativeFlowEnabled) {
       setTimeout(() => void ensureNativeClipFlow(), 600);
     }
@@ -114,281 +112,23 @@
 
   function disableNativeFlow(reason = "toggle") {
     if (reason === "page") {
-      resetClipPanelForNavigation("passive");
+      resetClipPanelForNavigation();
       removeNativeClipButtonData();
       document.getElementById(FALLBACK_BUTTON_ID)?.remove();
       return;
     }
 
-    const panel = findNativeClipPanelElement();
-    if (panel) {
-      collapseNativeClipPanel(panel);
-    } else if (shouldCleanupClipLoop()) {
-      queueClipLoopCleanup();
-    }
+    resetClipPanelForNavigation();
     removeNativeClipButtonData();
     document.getElementById(FALLBACK_BUTTON_ID)?.remove();
-    if (nativePanel && nativePanel.id === "reclip-native-clip-panel") {
-      nativePanel.remove();
-    }
-    nativePanel = null;
-    nativeClipElement = null;
-    nativePanelVideoId = "";
-    nativeClipSessionStarted = false;
   }
 
-  function resetClipPanelForNavigation(mode = "active") {
-    const panel = findNativeClipPanelElement();
-    if (mode === "active" && panel && nativeClipSessionStarted && isNativeClipPanelOpen(panel)) {
-      collapseNativeClipPanel(panel);
-    } else if (shouldCleanupClipLoop()) {
+  function resetClipPanelForNavigation() {
+    window.ReclipClipPanel?.close();
+    if (shouldCleanupClipLoop()) {
       queueClipLoopCleanup();
     }
-    if (nativePanel && nativePanel.id === "reclip-native-clip-panel") {
-      nativePanel.remove();
-    }
-    nativePanel = null;
-    nativeClipElement = null;
-    nativePanelVideoId = "";
-    nativeClipSessionStarted = false;
-  }
-
-  async function ensureNativePanel(state, options = {}) {
-    const existingPanel = findNativeClipPanelElement();
-    if (existingPanel) {
-      nativePanel = existingPanel;
-      bindNativePanel(existingPanel);
-      if (getPanelVideoId(existingPanel) !== state.video.videoId) {
-        setPanelData(existingPanel, await buildPanelData(state));
-      }
-      nativeClipElement = existingPanel.querySelector("yt-clip-creation-renderer");
-      if (nativeClipElement) {
-        bindNativeClipElement(nativeClipElement);
-        setNativePlayer(nativeClipElement);
-      }
-      nativePanelVideoId = state.video.videoId;
-      return existingPanel;
-    }
-
-    const host = findPanelHost();
-    if (!host) {
-      return null;
-    }
-
-    if (!nativePanel || !nativePanel.isConnected) {
-      nativePanel = document.createElement("ytd-engagement-panel-section-list-renderer");
-      nativePanel.id = "reclip-native-clip-panel";
-      host.append(nativePanel);
-      bindNativePanel(nativePanel);
-    } else if (nativePanel.parentElement !== host) {
-      host.append(nativePanel);
-      bindNativePanel(nativePanel);
-    }
-
-    const panelData = await buildPanelData(state);
-    setPanelData(nativePanel, panelData);
-    nativePanelVideoId = state.video.videoId;
-
-    await nextFrame();
-    await nextFrame();
-
-    nativeClipElement = await waitForElement(nativePanel, "yt-clip-creation-renderer", 1500);
-    if (nativeClipElement) {
-      bindNativeClipElement(nativeClipElement);
-      setNativePlayer(nativeClipElement);
-    }
-
-    return nativePanel;
-  }
-
-  async function buildPanelData(state) {
-    const nativeData = findNativeClipPanelData();
-    if (nativeData && getPanelDataVideoId(nativeData) === state.video.videoId) {
-      return nativeData;
-    }
-
-    return {
-      panelIdentifier: PANEL_ID,
-      targetId: PANEL_ID,
-      identifier: {
-        surface: "ENGAGEMENT_PANEL_SURFACE_WATCH",
-        tag: PANEL_ID
-      },
-      visibility: "ENGAGEMENT_PANEL_VISIBILITY_HIDDEN",
-      header: {
-        engagementPanelTitleHeaderRenderer: {
-          title: {
-            runs: [
-              {
-                text: "Clip"
-              }
-            ]
-          },
-          visibilityButton: {
-            buttonRenderer: {
-              style: "STYLE_DEFAULT",
-              size: "SIZE_DEFAULT",
-              icon: {
-                iconType: "CLOSE"
-              },
-              accessibilityData: {
-                accessibilityData: {
-                  label: "Close"
-                }
-              },
-              command: {
-                changeEngagementPanelVisibilityAction: {
-                  targetId: PANEL_ID,
-                  visibility: "ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"
-                }
-              }
-            }
-          }
-        }
-      },
-      content: {
-        clipSectionRenderer: {
-          contents: [
-            {
-              clipCreationRenderer: await buildNativeClipData(state)
-            }
-          ]
-        }
-      },
-      onShowCommands: [
-        {
-          scrollToEngagementPanelCommand: {
-            targetId: PANEL_ID
-          }
-        }
-      ]
-    };
-  }
-
-  async function buildNativeClipData(state) {
-    const video = state.video;
-    const durationMs = getDurationMs(video);
-    const defaultLengthMs = Math.min(
-      DEFAULT_CLIP_LENGTH_MS,
-      Math.max(MIN_CLIP_LENGTH_MS, Number.isFinite(durationMs) ? durationMs : DEFAULT_CLIP_LENGTH_MS)
-    );
-    const saveCommand = await buildCreateBackstagePostCommand(state.config).catch(() => null);
-
-    return {
-      externalVideoId: video.videoId,
-      displayName: {
-        simpleText: video.author || "YouTube"
-      },
-      userAvatar: buildThumbnail(getAuthorAvatarUrl()),
-      publicityLabel: "Public",
-      titleInput: {
-        clipCreationTextInputRenderer: {
-          placeholderText: {
-            simpleText: "Add a clip title"
-          },
-          maxCharacterLimit: 140
-        }
-      },
-      scrubber: {
-        clipCreationScrubberRenderer: {
-          minLengthMs: MIN_CLIP_LENGTH_MS,
-          maxLengthMs: MAX_CLIP_LENGTH_MS,
-          defaultLengthMs,
-          windowSizeMs: 120000,
-          lengthTemplate: "$clip_length seconds",
-          startAccessibility: {
-            accessibilityData: {
-              label: "Start time"
-            }
-          },
-          endAccessibility: {
-            accessibilityData: {
-              label: "End time"
-            }
-          },
-          durationAccessibility: {
-            accessibilityData: {
-              label: "Clip duration"
-            }
-          }
-        }
-      },
-      saveButton: {
-        buttonRenderer: {
-          style: "STYLE_BLUE_TEXT",
-          size: "SIZE_DEFAULT",
-          text: {
-            runs: [
-              {
-                text: "Share clip"
-              }
-            ]
-          },
-          accessibilityData: {
-            accessibilityData: {
-              label: "Share clip"
-            }
-          },
-          command: saveCommand || undefined
-        }
-      },
-      cancelButton: {
-        buttonRenderer: {
-          style: "STYLE_TEXT",
-          size: "SIZE_DEFAULT",
-          text: {
-            runs: [
-              {
-                text: "Cancel"
-              }
-            ]
-          },
-          command: {
-            changeEngagementPanelVisibilityAction: {
-              targetId: PANEL_ID,
-              visibility: "ENGAGEMENT_PANEL_VISIBILITY_HIDDEN"
-            }
-          }
-        }
-      },
-      adStateOverlay: {
-        clipAdStateRenderer: {
-          title: {
-            simpleText: "Clip creation is unavailable during ads"
-          },
-          body: {
-            simpleText: "Wait until the ad is over, then try again."
-          }
-        }
-      }
-    };
-  }
-
-  async function buildCreateBackstagePostCommand(config) {
-    const postingChannelId = await resolvePostingChannelIdCached(config);
-    return {
-      commandMetadata: {
-        webCommandMetadata: {
-          sendPost: true,
-          apiUrl: CREATE_POST_PATH
-        }
-      },
-      createBackstagePostEndpoint: {
-        createBackstagePostParams: encodeCreateBackstagePostParams(postingChannelId)
-      }
-    };
-  }
-
-  function setPanelData(panel, data) {
-    setPolymerProperty(panel, "isWatch", true);
-    setPolymerProperty(panel, "data", data);
-    setPolymerProperty(panel, "visibility", data.visibility || "ENGAGEMENT_PANEL_VISIBILITY_HIDDEN");
-    if (typeof panel.dataChanged === "function") {
-      panel.dataChanged();
-    }
-    if (typeof panel.updateChildVisibilityProperties === "function") {
-      panel.updateChildVisibilityProperties();
-    }
+    clipSessionStarted = false;
   }
 
   function installNativeClipButton() {
@@ -528,11 +268,43 @@
           event.preventDefault();
           event.stopImmediatePropagation();
         }
-        void openNativeClipPanel();
+        toggleClipPanel();
       };
       button.addEventListener("click", activate, true);
       button.addEventListener("tap", activate, true);
     }
+  }
+
+  function toggleClipPanel() {
+    const clipPanel = window.ReclipClipPanel;
+    if (!clipPanel) {
+      return;
+    }
+    if (clipPanel.isOpen()) {
+      clipPanel.close();
+      return;
+    }
+
+    if (!getPageState().video.videoId) {
+      return;
+    }
+
+    clipLoopCleanupArmed = true;
+    clipSessionStarted = true;
+    clipPanel.open({
+      getPageState,
+      createClip,
+      getAccount: getAccountCached,
+      getPlayer: () => document.querySelector("#movie_player"),
+      getStoryboardSpec: () => getPlayerResponse(document.querySelector("#movie_player"))
+        ?.storyboards?.playerStoryboardSpecRenderer?.spec,
+      findHost: findPanelHost,
+      openShareDialog,
+      onClose: () => {
+        queueClipLoopCleanup();
+        clipSessionStarted = false;
+      }
+    });
   }
 
   function findNativeClipButtonElements() {
@@ -566,296 +338,6 @@
       isReclipButtonRenderer(data) ||
       isReclipButtonRenderer(data?.buttonRenderer) ||
       isReclipButtonRenderer(data?.buttonViewModel);
-  }
-
-  async function openNativeClipPanel() {
-    const state = getPageState();
-    if (!state.video.videoId) {
-      return;
-    }
-
-    if (!await waitForNativePanelComponents(3500)) {
-      return;
-    }
-
-    if (!nativePanel || !nativePanel.isConnected || nativePanelVideoId !== state.video.videoId) {
-      await ensureNativePanel(state, { open: true });
-    }
-
-    if (!nativePanel) {
-      return;
-    }
-
-    const wasOpen = nativePanelVideoId === state.video.videoId && isNativeClipPanelOpen(nativePanel);
-    hideOtherEngagementPanels(nativePanel);
-    setPanelVisibility(nativePanel, "ENGAGEMENT_PANEL_VISIBILITY_EXPANDED");
-    setPanelContentVisible(nativePanel, true);
-    await nextFrame();
-    nativeClipElement = nativePanel.querySelector("yt-clip-creation-renderer");
-    if (nativeClipElement) {
-      bindNativeClipElement(nativeClipElement);
-      setNativePlayer(nativeClipElement);
-      clipLoopCleanupArmed = true;
-      nativeClipSessionStarted = true;
-      if (!wasOpen) {
-        setNativeClipVisible(true);
-      }
-    }
-  }
-
-  function hideOtherEngagementPanels(activePanel) {
-    for (const panel of document.querySelectorAll("ytd-engagement-panel-section-list-renderer")) {
-      if (panel !== activePanel && panel.visibility === "ENGAGEMENT_PANEL_VISIBILITY_EXPANDED") {
-        setPanelVisibility(panel, "ENGAGEMENT_PANEL_VISIBILITY_HIDDEN");
-      }
-    }
-  }
-
-  function collapseNativeClipPanel(panel) {
-    if (!panel) {
-      return;
-    }
-    setPanelVisibility(panel, "ENGAGEMENT_PANEL_VISIBILITY_HIDDEN");
-    finishNativeClipSession(panel);
-  }
-
-  function setPanelVisibility(panel, visibility) {
-    if (visibility === "ENGAGEMENT_PANEL_VISIBILITY_EXPANDED" && typeof panel.showPanel === "function") {
-      panel.showPanel();
-    } else if (visibility === "ENGAGEMENT_PANEL_VISIBILITY_HIDDEN" && typeof panel.hidePanel === "function") {
-      panel.hidePanel();
-    } else {
-      setPolymerProperty(panel, "data.visibility", visibility);
-      setPolymerProperty(panel, "visibility", visibility);
-      if (typeof panel.visibilityChanged === "function") {
-        panel.visibilityChanged();
-      }
-      if (typeof panel.notifyVisibilityChanged === "function") {
-        panel.notifyVisibilityChanged(visibility);
-      }
-    }
-
-    setPolymerProperty(panel, "data.visibility", visibility);
-    if (visibility === "ENGAGEMENT_PANEL_VISIBILITY_EXPANDED") {
-      panel.removeAttribute("hidden");
-    } else if (visibility === "ENGAGEMENT_PANEL_VISIBILITY_HIDDEN") {
-      panel.setAttribute("hidden", "");
-    }
-    if (typeof panel.updateChildVisibilityProperties === "function") {
-      panel.updateChildVisibilityProperties();
-    }
-  }
-
-  function setPanelContentVisible(panel, visible) {
-    if (!panel) {
-      return;
-    }
-    const section = panel.querySelector("ytd-clip-section-renderer");
-    if (!section) {
-      return;
-    }
-    setPolymerProperty(section, "panelContentVisible", visible);
-    if (typeof section.onPanelContentVisibleChanged === "function") {
-      section.onPanelContentVisibleChanged();
-    }
-  }
-
-  function bindNativeClipElement(element) {
-    if (element.dataset.reclipBound === "true") {
-      return;
-    }
-    element.dataset.reclipBound = "true";
-    element.addEventListener("click", onNativeClipActivate, true);
-    element.addEventListener("tap", onNativeClipActivate, true);
-  }
-
-  function bindNativePanel(panel) {
-    if (panel.dataset.reclipPanelBound === "true") {
-      return;
-    }
-    panel.dataset.reclipPanelBound = "true";
-    panel.addEventListener("click", onNativePanelActivate, true);
-    panel.addEventListener("tap", onNativePanelActivate, true);
-    const observer = new MutationObserver(() => {
-      if (clipLoopCleanupArmed && !isNativeClipPanelOpen(panel)) {
-        queueClipLoopCleanup();
-      }
-    });
-    observer.observe(panel, {
-      attributes: true,
-      attributeFilter: ["hidden", "style", "class"]
-    });
-    panel.__reclipPanelObserver = observer;
-  }
-
-  function onNativePanelActivate(event) {
-    if (!isCloseOrCancelActivation(event)) {
-      return;
-    }
-    setTimeout(() => {
-      finishNativeClipSession(nativePanel);
-    }, 0);
-  }
-
-  function onNativeClipActivate(event) {
-    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
-    const clickedShare = path.some((element) => element && element.id === "share");
-    const clickedCancel = path.some((element) => element && element.id === "cancel");
-
-    if (clickedCancel && !hasNativeCancelCommand()) {
-      event.preventDefault();
-      event.stopPropagation();
-      if (nativePanel) {
-        collapseNativeClipPanel(nativePanel);
-      }
-      return;
-    }
-
-    if (clickedCancel) {
-      setTimeout(() => {
-        finishNativeClipSession(nativePanel);
-      }, 0);
-    }
-
-    if (clickedShare && !hasNativeSubmitCommand()) {
-      event.preventDefault();
-      event.stopPropagation();
-      void createClipFromNative();
-    }
-  }
-
-  function hasNativeSubmitCommand() {
-    return Boolean(
-      nativeClipElement &&
-      (nativeClipElement.submitCommand_ || nativeClipElement.data?.saveButton?.buttonRenderer?.command)
-    );
-  }
-
-  function hasNativeCancelCommand() {
-    return Boolean(nativeClipElement && nativeClipElement.data?.cancelButton?.buttonRenderer?.command);
-  }
-
-  async function createClipFromNative() {
-    const state = getPageState();
-    const nativeState = readNativeClipState();
-    const payload = {
-      config: state.config,
-      title: nativeState.title,
-      videoId: nativeState.videoId || state.video.videoId,
-      channelId: state.video.channelId,
-      startMs: nativeState.startMs,
-      endMs: nativeState.endMs
-    };
-    const result = await createClip(payload);
-    await navigator.clipboard.writeText(result.clipUrl).catch(() => {});
-    if (nativePanel) {
-      setPanelVisibility(nativePanel, "ENGAGEMENT_PANEL_VISIBILITY_HIDDEN");
-      finishNativeClipSession(nativePanel);
-    }
-    showNativeToast("Clip link copied.", result.clipUrl);
-  }
-
-  function readNativeClipState() {
-    const titleInput = nativeClipElement && nativeClipElement.querySelector("ytd-clip-creation-text-input-renderer");
-    const scrubber = nativeClipElement && nativeClipElement.querySelector("yt-clip-creation-scrubber-renderer");
-    const title = String(
-      nativeClipElement && nativeClipElement.titleValue ||
-      titleInput && titleInput.value ||
-      ""
-    );
-    const start = Number(
-      nativeClipElement && nativeClipElement.start ||
-      scrubber && scrubber.start ||
-      0
-    );
-    const end = Number(
-      nativeClipElement && nativeClipElement.end ||
-      scrubber && scrubber.end ||
-      0
-    );
-
-    return {
-      title,
-      videoId: String(nativeClipElement && nativeClipElement.videoId || ""),
-      startMs: Math.round(start * 1000),
-      endMs: Math.round(end * 1000)
-    };
-  }
-
-  function setNativePlayer(element) {
-    const player = document.querySelector("#movie_player");
-    if (!player) {
-      return;
-    }
-
-    for (const candidate of [element, ...element.querySelectorAll("*")]) {
-      if (typeof candidate.setPlayer === "function") {
-        candidate.setPlayer(player);
-      }
-    }
-  }
-
-  function setNativeClipVisible(visible) {
-    if (!nativeClipElement) {
-      return;
-    }
-
-    for (const element of [nativeClipElement, ...nativeClipElement.querySelectorAll("*")]) {
-      if (typeof element.onVisibilityChangedAction_ === "function") {
-        element.onVisibilityChangedAction_({ visible });
-      }
-      if (typeof element.onClipCreationVisibilityChange === "function") {
-        element.onClipCreationVisibilityChange({ visible });
-      }
-    }
-  }
-
-  function finishNativeClipSession(panel) {
-    if (panel) {
-      setPanelContentVisible(panel, false);
-    }
-    const clipElement = panel?.querySelector("yt-clip-creation-renderer");
-    if (clipElement) {
-      const previousClipElement = nativeClipElement;
-      nativeClipElement = clipElement;
-      setNativeClipVisible(false);
-      nativeClipElement = previousClipElement;
-    } else {
-      setNativeClipVisible(false);
-    }
-    queueClipLoopCleanup();
-  }
-
-  function isCloseOrCancelActivation(event) {
-    const path = typeof event.composedPath === "function" ? event.composedPath() : [];
-    return path.some((element) => {
-      if (!element || typeof element.getAttribute !== "function") {
-        return false;
-      }
-      const tagName = String(element.tagName || "");
-      const isActionElement = element.id === "cancel" ||
-        element.getAttribute("role") === "button" ||
-        tagName === "BUTTON" ||
-        /BUTTON/.test(tagName);
-      if (!isActionElement) {
-        return false;
-      }
-      const label = [
-        element.id,
-        element.getAttribute("aria-label"),
-        element.getAttribute("title"),
-        element.textContent
-      ].filter(Boolean).join(" ").trim();
-      return /(^|\s)(close|cancel)(\s|$)/i.test(label);
-    });
-  }
-
-  function isNativeClipPanelOpen(panel) {
-    if (!panel || !panel.isConnected || panel.hasAttribute("hidden")) {
-      return false;
-    }
-    const visibility = panel.visibility || panel.data?.visibility || "";
-    return visibility === "ENGAGEMENT_PANEL_VISIBILITY_EXPANDED" || !visibility;
   }
 
   function clearClipLoopRange() {
@@ -892,7 +374,7 @@
   }
 
   function shouldCleanupClipLoop() {
-    return nativeClipSessionStarted ||
+    return clipSessionStarted ||
       clipLoopCleanupArmed ||
       Date.now() <= clipLoopCleanupUntil;
   }
@@ -918,147 +400,6 @@
       endMs > startMs &&
       endMs - startMs >= MIN_CLIP_LENGTH_MS &&
       endMs - startMs <= MAX_CLIP_LENGTH_MS;
-  }
-
-  function showNativeToast(message, clipUrl) {
-    if (!customElements.get("yt-notification-action-renderer")) {
-      if (clipUrl) {
-        window.open(clipUrl, "_blank", "noopener,noreferrer");
-      }
-      return;
-    }
-
-    const toast = document.createElement("yt-notification-action-renderer");
-    setPolymerProperty(toast, "data", {
-      responseText: {
-        runs: [
-          {
-            text: message
-          }
-        ]
-      },
-      actionButton: clipUrl ? {
-        buttonRenderer: {
-          text: {
-            runs: [
-              {
-                text: "Open"
-              }
-            ]
-          },
-          navigationEndpoint: {
-            commandMetadata: {
-              webCommandMetadata: {
-                url: clipUrl,
-                webPageType: "WEB_PAGE_TYPE_UNKNOWN",
-                rootVe: 83769
-              }
-            },
-            urlEndpoint: {
-              url: clipUrl,
-              target: "TARGET_NEW_WINDOW"
-            }
-          }
-        }
-      } : undefined
-    });
-    document.body.append(toast);
-    if (typeof toast.open === "function") {
-      toast.open(5000);
-    }
-    setTimeout(() => toast.remove(), 6000);
-  }
-
-  function findNativeClipPanelElement() {
-    return Array.from(document.querySelectorAll("ytd-engagement-panel-section-list-renderer"))
-      .find((panel) => {
-        const data = panel.data || {};
-        return data.panelIdentifier === PANEL_ID ||
-          data.targetId === PANEL_ID ||
-          data.identifier?.tag === PANEL_ID ||
-          Boolean(data.content?.clipSectionRenderer);
-      }) || null;
-  }
-
-  function getPanelVideoId(panel) {
-    return getPanelDataVideoId(panel?.data) ||
-      String(panel?.querySelector("yt-clip-creation-renderer")?.videoId || "");
-  }
-
-  function getPanelDataVideoId(data) {
-    if (!data || typeof data !== "object") {
-      return "";
-    }
-    const contents = data.content?.clipSectionRenderer?.contents;
-    if (!Array.isArray(contents)) {
-      return "";
-    }
-    for (const item of contents) {
-      const videoId = item?.clipCreationRenderer?.externalVideoId;
-      if (videoId) {
-        return String(videoId);
-      }
-    }
-    return "";
-  }
-
-  function findNativeClipPanelData() {
-    const sources = [
-      window.ytInitialData,
-      window.ytInitialPlayerResponse
-    ];
-
-    for (const source of sources) {
-      const match = findFirst(source, (value) => {
-        const renderer = value && value.engagementPanelSectionListRenderer;
-        if (!renderer) {
-          return false;
-        }
-        return renderer.panelIdentifier === PANEL_ID ||
-          renderer.targetId === PANEL_ID ||
-          renderer.identifier?.tag === PANEL_ID ||
-          Boolean(renderer.content?.clipSectionRenderer);
-      });
-      if (match?.engagementPanelSectionListRenderer) {
-        return structuredCloneSafe(match.engagementPanelSectionListRenderer);
-      }
-    }
-
-    return null;
-  }
-
-  function findFirst(value, predicate, seen = new Set()) {
-    if (!value || typeof value !== "object" || seen.has(value)) {
-      return null;
-    }
-    seen.add(value);
-    if (predicate(value)) {
-      return value;
-    }
-    if (Array.isArray(value)) {
-      for (const item of value) {
-        const found = findFirst(item, predicate, seen);
-        if (found) {
-          return found;
-        }
-      }
-      return null;
-    }
-    for (const item of Object.values(value)) {
-      const found = findFirst(item, predicate, seen);
-      if (found) {
-        return found;
-      }
-    }
-    return null;
-  }
-
-  function structuredCloneSafe(value) {
-    try {
-      return structuredClone(value);
-    } catch {
-      return JSON.parse(JSON.stringify(value));
-    }
   }
 
   function findPanelHost() {
@@ -1189,35 +530,6 @@
     target[parts[parts.length - 1]] = value;
   }
 
-  async function waitForNativePanelComponents(timeoutMs) {
-    const start = Date.now();
-    while (Date.now() - start < timeoutMs) {
-      if (
-        customElements.get("ytd-engagement-panel-section-list-renderer") &&
-        customElements.get("yt-clip-creation-renderer") &&
-        customElements.get("yt-clip-creation-scrubber-renderer") &&
-        customElements.get("ytd-clip-creation-text-input-renderer") &&
-        customElements.get("ytd-clip-section-renderer")
-      ) {
-        return true;
-      }
-      await delay(100);
-    }
-    return false;
-  }
-
-  async function waitForElement(root, selector, timeoutMs) {
-    const start = Date.now();
-    while (Date.now() - start < timeoutMs) {
-      const element = root.querySelector(selector);
-      if (element) {
-        return element;
-      }
-      await nextFrame();
-    }
-    return null;
-  }
-
   function delay(ms) {
     return new Promise((resolve) => setTimeout(resolve, ms));
   }
@@ -1344,32 +656,68 @@
     };
   }
 
-  function getDurationMs(video) {
-    const durationMs = Number(video.duration || 0) * 1000;
-    return Number.isFinite(durationMs) && durationMs > 0 ? durationMs : Number.MAX_SAFE_INTEGER;
-  }
-
-  function getAuthorAvatarUrl() {
-    const img = document.querySelector("ytd-video-owner-renderer #avatar img, #owner #avatar img, ytd-channel-name img");
-    return img && img.src ? img.src : "";
-  }
-
-  function buildThumbnail(url) {
-    if (!url) {
-      return {
-        thumbnails: []
-      };
+  // same event youtube's own share button fires, opens the real share dialog
+  function openShareDialog(response) {
+    const app = document.querySelector("ytd-app");
+    const shareCommand = response?.actions?.find((action) => action?.shareEntityServiceEndpoint);
+    if (!app || !shareCommand) {
+      return;
     }
+    app.dispatchEvent(new CustomEvent("yt-action", {
+      bubbles: true,
+      composed: true,
+      detail: {
+        actionName: "yt-service-request",
+        args: [app, shareCommand],
+        optionalAction: false,
+        returnValue: []
+      }
+    }));
+  }
 
+  function getAccountCached() {
+    if (!accountPromise) {
+      accountPromise = fetchAccount().catch(() => ({ name: "", avatarUrl: getMastheadAvatarUrl() }));
+    }
+    return accountPromise;
+  }
+
+  async function fetchAccount() {
+    const config = getPageState().config;
+    const response = await fetch(
+      `${YOUTUBE_ORIGIN}${ACCOUNT_MENU_PATH}?key=${encodeURIComponent(config.apiKey)}&prettyPrint=false`,
+      {
+        method: "POST",
+        credentials: "include",
+        headers: await buildHeaders(config),
+        body: JSON.stringify({ context: config.context })
+      }
+    );
+    const header = findAccountHeader(await response.json());
     return {
-      thumbnails: [
-        {
-          url,
-          width: 64,
-          height: 64
-        }
-      ]
+      name: getText(header?.accountName),
+      avatarUrl: header?.accountPhoto?.thumbnails?.at(-1)?.url || getMastheadAvatarUrl()
     };
+  }
+
+  function findAccountHeader(value) {
+    if (!value || typeof value !== "object") {
+      return null;
+    }
+    if (value.activeAccountHeaderRenderer) {
+      return value.activeAccountHeaderRenderer;
+    }
+    for (const item of Object.values(value)) {
+      const found = findAccountHeader(item);
+      if (found) {
+        return found;
+      }
+    }
+    return null;
+  }
+
+  function getMastheadAvatarUrl() {
+    return document.querySelector("#avatar-btn img")?.src || "";
   }
 
   async function createClip(payload) {
@@ -1403,7 +751,7 @@
 
     const clipUrl = extractClipUrl(data);
     if (!clipUrl) {
-      throw new Error(`Clip response did not contain a clip URL: ${summarizeResponse(data, text)}`);
+      throw new Error("YouTube didn't return a clip link. The clip may still have been created, so check youtube.com/feed/clips before trying again.");
     }
 
     return {
@@ -1633,7 +981,7 @@
 
   function decodeBase64ToBinaryString(value) {
     try {
-      const normalized = String(value).replace(/-/g, "+").replace(/_/g, "/");
+      const normalized = decodeURIComponent(String(value)).replace(/-/g, "+").replace(/_/g, "/");
       const padded = normalized.padEnd(Math.ceil(normalized.length / 4) * 4, "=");
       return atob(padded);
     } catch {

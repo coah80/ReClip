@@ -52,9 +52,15 @@ function injectBridge() {
     return;
   }
 
+  injectPageScript("src/clip-panel.js");
+  injectPageScript("src/page-bridge.js", BRIDGE_ID);
+}
+
+function injectPageScript(path, id = "") {
   const script = document.createElement("script");
-  script.id = BRIDGE_ID;
-  script.src = chrome.runtime.getURL("src/page-bridge.js");
+  script.id = id;
+  script.async = false;
+  script.src = chrome.runtime.getURL(path);
   script.onload = () => script.remove();
   (document.head || document.documentElement).append(script);
 }
